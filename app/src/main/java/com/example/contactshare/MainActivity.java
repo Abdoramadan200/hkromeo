@@ -6,6 +6,7 @@ import android.app.Activity;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
+import android.bluetooth.BluetoothSocket;
 import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ContentProviderOperation;
@@ -28,9 +29,13 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.UUID;
 
 @SuppressLint("MissingPermission")
 public class MainActivity extends Activity {
@@ -42,10 +47,18 @@ public class MainActivity extends Activity {
         ArrayList<String> emails = new ArrayList<>();
     }
 
+    // PBAP: بروتوكول دفتر الهاتف في البلوتوث
+    private static final UUID PBAP_UUID =
+            UUID.fromString("0000112f-0000-1000-8000-00805f9b34fb");
+    private static final byte[] PBAP_TARGET = {
+            0x79, 0x61, 0x35, (byte) 0xf0, (byte) 0xf0, (byte) 0xc5, 0x11, (byte) 0xd8,
+            0x09, 0x66, 0x08, 0x00, 0x20, 0x0c, (byte) 0x9a, 0x66};
+
     private BluetoothAdapter bt;
     private final ArrayList<BluetoothDevice> devices = new ArrayList<>();
     private final ArrayList<String> deviceLabels = new ArrayList<>();
     private ArrayAdapter<String> deviceAdapter;
+    private String pendingAddr = null;
 
     private final ArrayList<Contact> contacts = new ArrayList<>();
     private final ArrayList<String> contactLabels = new ArrayList<>();
@@ -66,7 +79,10 @@ public class MainActivity extends Activity {
         root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         root.setPadding(dp(12), dp(12), dp(12), dp(12));
 
-        root.addView(title("الخطوة 1: ابحث واقترن بهاتف"));
+        root.addView(title("الخطوة 1: اتصل بالهاتف الآخر"));
+        TextView hint1 = new TextView(this);
+        hint1.setText("ابحث، ثم اضغط على الهاتف. إن لم يكن مقترنًا سيقترن أولًا، وبعدها تُجلب جهات الاتصال تلقائيًا.");
+        root.addView(hint1);
         root.addView(row(
                 button("اجعل هاتفي مرئيًا", v -> makeVisible()),
                 button("ابحث عن أجهزة قريبة", v -> startSearch())));
@@ -77,19 +93,20 @@ public class MainActivity extends Activity {
         deviceList.setOnItemClickListener((parent, view, position, id) -> {
             BluetoothDevice d = devices.get(position);
             if (d.getBondState() == BluetoothDevice.BOND_BONDED) {
-                toast("الهاتف مقترن بالفعل. أرسل الآن جهات الاتصال من الهاتف الآخر.");
+                fetchContacts(d);
             } else {
                 bt.cancelDiscovery();
+                pendingAddr = d.getAddress();
                 boolean ok = d.createBond();
                 toast(ok ? "جارٍ الاقتران... وافق على الهاتفين" : "تعذر بدء الاقتران");
             }
         });
         root.addView(deviceList, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(170)));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(150)));
 
-        root.addView(title("الخطوة 2: جهات الاتصال المستلمة"));
+        root.addView(title("الخطوة 2: جهات الاتصال"));
         root.addView(row(
-                button("فتح ملف vcf", v -> pickFiles()),
+                button("فتح ملف VCF", v -> pickFiles()),
                 button("تحديد الكل", v -> selectAll())));
 
         contactList = new ListView(this);
@@ -158,6 +175,10 @@ public class MainActivity extends Activity {
         Toast.makeText(this, s, Toast.LENGTH_LONG).show();
     }
 
+    private void uiToast(String s) {
+        runOnUiThread(() -> toast(s));
+    }
+
     // --------------------------------------------------------- Bluetooth
 
     private String[] btPerms() {
@@ -207,7 +228,7 @@ public class MainActivity extends Activity {
         refreshDeviceLabels();
         bt.cancelDiscovery();
         bt.startDiscovery();
-        toast("جارٍ البحث لمدة 12 ثانية تقريبًا. اضغط على الهاتف للاقتران.");
+        toast("جارٍ البحث لمدة 12 ثانية تقريبًا. اضغط على الهاتف المطلوب.");
     }
 
     private void addDevice(BluetoothDevice d) {
@@ -223,7 +244,8 @@ public class MainActivity extends Activity {
         for (BluetoothDevice d : devices) {
             String name = d.getName() == null ? "هاتف غير معروف" : d.getName();
             boolean paired = d.getBondState() == BluetoothDevice.BOND_BONDED;
-            deviceLabels.add(name + "\n" + d.getAddress() + (paired ? "   [مقترن]" : "   (اضغط للاقتران)"));
+            deviceLabels.add(name + "\n" + d.getAddress()
+                    + (paired ? "   [مقترن - اضغط لجلب الجهات]" : "   (اضغط للاقتران)"));
         }
         deviceAdapter.notifyDataSetChanged();
     }
@@ -246,14 +268,159 @@ public class MainActivity extends Activity {
                 addDevice(d);
             } else if (BluetoothDevice.ACTION_BOND_STATE_CHANGED.equals(a)) {
                 int s = i.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.ERROR);
-                if (s == BluetoothDevice.BOND_BONDED) toast("تم الاقتران بنجاح");
-                else if (s == BluetoothDevice.BOND_NONE) toast("فشل الاقتران أو تم إلغاؤه");
+                if (s == BluetoothDevice.BOND_BONDED) {
+                    toast("تم الاقتران بنجاح");
+                    if (d.getAddress().equals(pendingAddr)) {
+                        pendingAddr = null;
+                        fetchContacts(d);
+                    }
+                } else if (s == BluetoothDevice.BOND_NONE) {
+                    toast("فشل الاقتران أو تم إلغاؤه");
+                }
                 refreshDeviceLabels();
             }
         }
     };
 
-    // --------------------------------------------------- Receiving VCF
+    // ------------------------------------- جلب جهات الاتصال (PBAP / OBEX)
+
+    private byte[] packet(int opcode, byte[] body) {
+        int len = 3 + body.length;
+        byte[] p = new byte[len];
+        p[0] = (byte) opcode;
+        p[1] = (byte) (len >> 8);
+        p[2] = (byte) len;
+        System.arraycopy(body, 0, p, 3, body.length);
+        return p;
+    }
+
+    private byte[] readObex(DataInputStream in, int[] opOut) throws IOException {
+        int op = in.readUnsignedByte();
+        int len = in.readUnsignedShort();
+        byte[] data = new byte[Math.max(0, len - 3)];
+        in.readFully(data);
+        opOut[0] = op;
+        return data;
+    }
+
+    // يقرأ الهيدرز، يجمع محتوى الملف في body، ويرجع Connection ID (أو -1)
+    private long parseHeaders(byte[] d, int off, ByteArrayOutputStream body) {
+        long connId = -1;
+        while (off < d.length) {
+            int id = d[off] & 0xFF;
+            int type = id & 0xC0;
+            if (type == 0xC0) {
+                if (off + 5 > d.length) break;
+                if (id == 0xCB) {
+                    connId = ((long) (d[off + 1] & 0xFF) << 24) | ((d[off + 2] & 0xFF) << 16)
+                            | ((d[off + 3] & 0xFF) << 8) | (d[off + 4] & 0xFF);
+                }
+                off += 5;
+            } else if (type == 0x80) {
+                off += 2;
+            } else {
+                if (off + 3 > d.length) break;
+                int l = ((d[off + 1] & 0xFF) << 8) | (d[off + 2] & 0xFF);
+                if (l < 3 || off + l > d.length) break;
+                if ((id == 0x48 || id == 0x49) && body != null) body.write(d, off + 3, l - 3);
+                off += l;
+            }
+        }
+        return connId;
+    }
+
+    private void fetchContacts(final BluetoothDevice d) {
+        if (!ensureBt()) return;
+        bt.cancelDiscovery();
+        toast("جارٍ الاتصال... وافق على طلب مشاركة جهات الاتصال في الهاتف الآخر");
+        new Thread(() -> {
+            BluetoothSocket socket = null;
+            try {
+                socket = d.createRfcommSocketToServiceRecord(PBAP_UUID);
+                socket.connect();
+                DataInputStream in = new DataInputStream(socket.getInputStream());
+                OutputStream out = socket.getOutputStream();
+
+                // 1) OBEX CONNECT
+                ByteArrayOutputStream cb = new ByteArrayOutputStream();
+                cb.write(0x10); cb.write(0x00); cb.write(0x20); cb.write(0x00);
+                cb.write(0x46); cb.write(0x00); cb.write(0x13);
+                cb.write(PBAP_TARGET);
+                out.write(packet(0x80, cb.toByteArray()));
+                out.flush();
+
+                int[] op = new int[1];
+                byte[] resp = readObex(in, op);
+                if (op[0] != 0xA0) {
+                    throw new IOException("رفض الهاتف الاتصال (0x" + Integer.toHexString(op[0]) + ")");
+                }
+                long connId = parseHeaders(resp, 4, null);
+                byte[] connHdr = connId >= 0
+                        ? new byte[]{(byte) 0xCB, (byte) (connId >> 24), (byte) (connId >> 16),
+                                (byte) (connId >> 8), (byte) connId}
+                        : new byte[0];
+
+                // 2) GET telecom/pb.vcf
+                ByteArrayOutputStream g = new ByteArrayOutputStream();
+                g.write(connHdr);
+                byte[] type = "x-bt/phonebook\0".getBytes(StandardCharsets.US_ASCII);
+                g.write(0x42); g.write((type.length + 3) >> 8); g.write(type.length + 3);
+                g.write(type);
+                byte[] name = "telecom/pb.vcf\0".getBytes(StandardCharsets.UTF_16BE);
+                g.write(0x01); g.write((name.length + 3) >> 8); g.write(name.length + 3);
+                g.write(name);
+                byte[] ap = {0x06, 0x08, 0, 0, 0, 0, 0, 0, 0x01, (byte) 0x87,
+                        0x07, 0x01, 0x01,
+                        0x04, 0x02, (byte) 0xFF, (byte) 0xFF,
+                        0x05, 0x02, 0x00, 0x00};
+                g.write(0x4C); g.write((ap.length + 3) >> 8); g.write(ap.length + 3);
+                g.write(ap);
+                out.write(packet(0x83, g.toByteArray()));
+                out.flush();
+
+                ByteArrayOutputStream vcf = new ByteArrayOutputStream();
+                while (true) {
+                    byte[] data = readObex(in, op);
+                    parseHeaders(data, 0, vcf);
+                    if (op[0] == 0x90) {
+                        out.write(packet(0x83, connHdr));
+                        out.flush();
+                    } else if (op[0] == 0xA0) {
+                        break;
+                    } else {
+                        throw new IOException("رفض الهاتف الطلب (0x" + Integer.toHexString(op[0]) + ")");
+                    }
+                }
+
+                try {
+                    out.write(packet(0x81, connHdr));
+                    out.flush();
+                } catch (Exception ignored) { }
+
+                final ArrayList<Contact> found =
+                        parseVcf(new String(vcf.toByteArray(), StandardCharsets.UTF_8));
+                runOnUiThread(() -> {
+                    contacts.clear();
+                    contactLabels.clear();
+                    for (Contact c : found) {
+                        contacts.add(c);
+                        contactLabels.add(label(c));
+                    }
+                    contactAdapter.notifyDataSetChanged();
+                    toast(found.isEmpty()
+                            ? "لم تصل أي جهات اتصال"
+                            : "وصلت " + found.size() + " جهة اتصال");
+                });
+            } catch (Exception e) {
+                uiToast("تعذر جلب الجهات: " + e.getMessage()
+                        + "\nتأكد أن الهاتف الآخر سمح بمشاركة جهات الاتصال");
+            } finally {
+                try { if (socket != null) socket.close(); } catch (IOException ignored) { }
+            }
+        }).start();
+    }
+
+    // --------------------------------------------------- فتح ملف VCF
 
     private void handleIntent(Intent intent) {
         if (intent != null && Intent.ACTION_VIEW.equals(intent.getAction())
@@ -289,8 +456,8 @@ public class MainActivity extends Activity {
             byte[] buf = new byte[8192];
             int n;
             while ((n = in.read(buf)) != -1) bo.write(buf, 0, n);
-            String text = new String(bo.toByteArray(), StandardCharsets.UTF_8);
-            ArrayList<Contact> found = parseVcf(text);
+            ArrayList<Contact> found =
+                    parseVcf(new String(bo.toByteArray(), StandardCharsets.UTF_8));
             for (Contact c : found) {
                 contacts.add(c);
                 contactLabels.add(label(c));
@@ -380,7 +547,7 @@ public class MainActivity extends Activity {
         return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f');
     }
 
-    // ------------------------------------------------------------ Saving
+    // ------------------------------------------------------------ الحفظ
 
     private void selectAll() {
         for (int i = 0; i < contacts.size(); i++) contactList.setItemChecked(i, true);
