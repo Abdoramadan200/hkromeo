@@ -18,6 +18,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.provider.ContactsContract;
 import android.util.SparseBooleanArray;
+import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
@@ -62,12 +63,13 @@ public class MainActivity extends Activity {
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
+        root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         root.setPadding(dp(12), dp(12), dp(12), dp(12));
 
-        root.addView(title("1. Find and pair a phone"));
+        root.addView(title("الخطوة 1: ابحث واقترن بهاتف"));
         root.addView(row(
-                button("Make this phone visible", v -> makeVisible()),
-                button("Search nearby", v -> startSearch())));
+                button("اجعل هاتفي مرئيًا", v -> makeVisible()),
+                button("ابحث عن أجهزة قريبة", v -> startSearch())));
 
         ListView deviceList = new ListView(this);
         deviceAdapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, deviceLabels);
@@ -75,20 +77,20 @@ public class MainActivity extends Activity {
         deviceList.setOnItemClickListener((parent, view, position, id) -> {
             BluetoothDevice d = devices.get(position);
             if (d.getBondState() == BluetoothDevice.BOND_BONDED) {
-                toast("Already paired. Now send contacts from that phone.");
+                toast("الهاتف مقترن بالفعل. أرسل الآن جهات الاتصال من الهاتف الآخر.");
             } else {
                 bt.cancelDiscovery();
                 boolean ok = d.createBond();
-                toast(ok ? "Pairing... accept on both phones" : "Could not start pairing");
+                toast(ok ? "جارٍ الاقتران... وافق على الهاتفين" : "تعذر بدء الاقتران");
             }
         });
         root.addView(deviceList, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(170)));
 
-        root.addView(title("2. Received contacts"));
+        root.addView(title("الخطوة 2: جهات الاتصال المستلمة"));
         root.addView(row(
-                button("Open .vcf file", v -> pickFiles()),
-                button("Select all", v -> selectAll())));
+                button("فتح ملف vcf", v -> pickFiles()),
+                button("تحديد الكل", v -> selectAll())));
 
         contactList = new ListView(this);
         contactList.setChoiceMode(ListView.CHOICE_MODE_MULTIPLE);
@@ -98,7 +100,7 @@ public class MainActivity extends Activity {
         root.addView(contactList, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        root.addView(button("Save selected to my phone", v -> saveSelected()));
+        root.addView(button("حفظ المحدد في هاتفي", v -> saveSelected()));
 
         setContentView(root);
 
@@ -135,7 +137,7 @@ public class MainActivity extends Activity {
         return t;
     }
 
-    private Button button(String s, android.view.View.OnClickListener l) {
+    private Button button(String s, View.OnClickListener l) {
         Button b = new Button(this);
         b.setText(s);
         b.setOnClickListener(l);
@@ -176,12 +178,12 @@ public class MainActivity extends Activity {
 
     private boolean ensureBt() {
         if (bt == null) {
-            toast("This phone has no Bluetooth");
+            toast("هذا الهاتف لا يدعم البلوتوث");
             return false;
         }
         if (!hasBtPerms()) {
             requestPermissions(btPerms(), 1);
-            toast("Tap Allow, then tap the button again");
+            toast("اضغط سماح، ثم اضغط الزر مرة أخرى");
             return false;
         }
         if (!bt.isEnabled()) {
@@ -205,7 +207,7 @@ public class MainActivity extends Activity {
         refreshDeviceLabels();
         bt.cancelDiscovery();
         bt.startDiscovery();
-        toast("Searching for about 12 seconds. Tap a phone to pair.");
+        toast("جارٍ البحث لمدة 12 ثانية تقريبًا. اضغط على الهاتف للاقتران.");
     }
 
     private void addDevice(BluetoothDevice d) {
@@ -219,9 +221,9 @@ public class MainActivity extends Activity {
     private void refreshDeviceLabels() {
         deviceLabels.clear();
         for (BluetoothDevice d : devices) {
-            String name = d.getName() == null ? "Unknown phone" : d.getName();
+            String name = d.getName() == null ? "هاتف غير معروف" : d.getName();
             boolean paired = d.getBondState() == BluetoothDevice.BOND_BONDED;
-            deviceLabels.add(name + "\n" + d.getAddress() + (paired ? "   [paired]" : "   (tap to pair)"));
+            deviceLabels.add(name + "\n" + d.getAddress() + (paired ? "   [مقترن]" : "   (اضغط للاقتران)"));
         }
         deviceAdapter.notifyDataSetChanged();
     }
@@ -244,8 +246,8 @@ public class MainActivity extends Activity {
                 addDevice(d);
             } else if (BluetoothDevice.ACTION_BOND_STATE_CHANGED.equals(a)) {
                 int s = i.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.ERROR);
-                if (s == BluetoothDevice.BOND_BONDED) toast("Paired successfully");
-                else if (s == BluetoothDevice.BOND_NONE) toast("Pairing failed or was cancelled");
+                if (s == BluetoothDevice.BOND_BONDED) toast("تم الاقتران بنجاح");
+                else if (s == BluetoothDevice.BOND_NONE) toast("فشل الاقتران أو تم إلغاؤه");
                 refreshDeviceLabels();
             }
         }
@@ -294,9 +296,9 @@ public class MainActivity extends Activity {
                 contactLabels.add(label(c));
             }
             contactAdapter.notifyDataSetChanged();
-            toast(found.size() + " contact(s) added");
+            toast("تمت إضافة " + found.size() + " جهة اتصال");
         } catch (Exception e) {
-            toast("Could not read file: " + e.getMessage());
+            toast("تعذرت قراءة الملف: " + e.getMessage());
         }
     }
 
@@ -320,7 +322,7 @@ public class MainActivity extends Activity {
                 if (cur != null) {
                     if (cur.name.isEmpty()) cur.name = cur.nameFromN;
                     if (cur.name.isEmpty() && !cur.phones.isEmpty()) cur.name = cur.phones.get(0);
-                    if (cur.name.isEmpty()) cur.name = "(no name)";
+                    if (cur.name.isEmpty()) cur.name = "(بدون اسم)";
                     out.add(cur);
                 }
                 cur = null;
@@ -388,7 +390,7 @@ public class MainActivity extends Activity {
         if (checkSelfPermission(Manifest.permission.WRITE_CONTACTS)
                 != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.WRITE_CONTACTS}, 2);
-            toast("Tap Allow, then tap Save again");
+            toast("اضغط سماح، ثم اضغط حفظ مرة أخرى");
             return;
         }
         SparseBooleanArray sel = contactList.getCheckedItemPositions();
@@ -399,9 +401,9 @@ public class MainActivity extends Activity {
             }
         }
         if (saved == 0 && failed == 0) {
-            toast("Tick at least one contact first");
+            toast("حدد جهة اتصال واحدة على الأقل أولًا");
         } else {
-            toast("Saved: " + saved + (failed > 0 ? ", failed: " + failed : ""));
+            toast("تم الحفظ: " + saved + (failed > 0 ? "، فشل: " + failed : ""));
             contactList.clearChoices();
             contactAdapter.notifyDataSetChanged();
         }
